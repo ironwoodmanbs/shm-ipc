@@ -101,6 +101,7 @@ extern "C"
      * @brief Encode a complete packet and append CRC, low byte first.
      * @details CRC covers the entire header, including marker, and payload,
      * excluding padding. Total written size is payload_size + SHM_IPC_PACKET_OVERHEAD.
+     * Payload may point to buffer + SHM_IPC_HEADER_SIZE for an in-place update.
      * @param[out] buffer Destination buffer, separate from all input objects.
      * @param[in] buffer_size Available destination size in bytes.
      * @param[in] header Header defining the payload length.

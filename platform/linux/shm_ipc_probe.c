@@ -146,7 +146,10 @@ static int test_roundtrip(void* region, shm_ipc_ring* outgoing, shm_ipc_ring* in
 
 int main(int argc, char** argv)
 {
-    static const size_t sizes[] = {0, 1, 7, 16, 31, 32, 33, 255, 256, 512, 1008};
+    static const size_t sizes[] = {0, 1, 7, 16, 31, 32, 33, 255, 256, 512, 1008,
+        4096, 12288, (SHM_IPC_MAX_FRAME_BYTES - SHM_IPC_PACKET_OVERHEAD) / 4,
+        (SHM_IPC_MAX_FRAME_BYTES - SHM_IPC_PACKET_OVERHEAD) / 2,
+        SHM_IPC_MAX_FRAME_BYTES - SHM_IPC_PACKET_OVERHEAD};
     const char* path = "/dev/" SHM_IPC_CONTROL_CHANNEL;
     unsigned runs = 1000, i;
     uint8_t* region;
@@ -204,6 +207,10 @@ int main(int argc, char** argv)
     for (i = 0; i < runs; ++i)
     {
         size_t payload_size = sizes[i % (sizeof(sizes) / sizeof(sizes[0]))];
+        if (payload_size > SHM_IPC_MAX_FRAME_BYTES - SHM_IPC_PACKET_OVERHEAD)
+        {
+            payload_size = SHM_IPC_MAX_FRAME_BYTES - SHM_IPC_PACKET_OVERHEAD;
+        }
         if (test_roundtrip(region, &outgoing, &incoming, i, payload_size) != 0)
         {
             fprintf(stderr, "Completed %u of %u roundtrips\n", i, runs);

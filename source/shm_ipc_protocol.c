@@ -138,7 +138,7 @@ shm_ipc_status shm_ipc_encode_packet(
     }
 
     (void)shm_ipc_encode_header(buffer, buffer_size, header);
-    if (header->payload_size != 0)
+    if (header->payload_size != 0 && payload != buffer + SHM_IPC_HEADER_SIZE)
     {
         memcpy(buffer + SHM_IPC_HEADER_SIZE, payload, header->payload_size);
     }

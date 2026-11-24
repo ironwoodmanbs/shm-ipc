@@ -835,6 +835,30 @@ static void generate_client(Text* header, Text* source, const Function* function
     client_signature(header, function);
     emit(header, ";\n");
     client_signature(source, function);
+    /* A byte-array event is already in its wire format. Borrow it for the
+     * synchronous adapter call instead of placing a large copy on the stack. */
+    if (function->oneway && function->params.count == 1)
+    {
+        const Param* param = &((Param*)function->params.data)[0];
+        const Type* type = &((Type*)model.types.data)[param->type];
+        if (param->direction == 0 && type->array && type->width == 1)
+        {
+            emit(source, "\n{\n"
+                "    uint8_t shm_gen_response[1];\n"
+                "    size_t shm_gen_size = 0;\n"
+                "    shm_ipc_status shm_gen_status;\n"
+                "    if (shm_gen_transport == NULL || shm_gen_transport->exchange == NULL || %s == NULL)\n"
+                "    {\n        return SHM_IPC_INVALID_ARGUMENT;\n    }\n"
+                "    shm_gen_status = shm_gen_transport->exchange(\n"
+                "        shm_gen_transport->context, SHM_IPC_FUNCTION_%s, SHM_IPC_EVENT,\n"
+                "        %s, %zuu, shm_gen_response, 0u, &shm_gen_size);\n"
+                "    if (shm_gen_status != SHM_IPC_OK)\n"
+                "    {\n        return shm_gen_status;\n    }\n"
+                "    return shm_gen_size == 0 ? SHM_IPC_OK : SHM_IPC_INVALID_HEADER;\n}\n\n",
+                param->name.value, id, param->name.value, request_size);
+            return;
+        }
+    }
     emit(source, "\n{\n"
         "    uint8_t shm_gen_request[%zu] = {0};\n"
         "    uint8_t shm_gen_response[%zu] = {0};\n"
