@@ -29,6 +29,18 @@ typedef struct
 {
     void* context;
     shm_ipc_exchange_fn exchange;
+    void* (*allocate)(void* context, size_t bytes);
+    void (*release)(void* context, void* pointer);
 } shm_ipc_transport;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Codec workspaces belong to the transport, never the application's stack. */
+void* shm_ipc_transport_allocate(const shm_ipc_transport* transport, size_t bytes);
+void shm_ipc_transport_release(const shm_ipc_transport* transport, void* pointer);
+#ifdef __cplusplus
+}
+#endif
 
 #endif

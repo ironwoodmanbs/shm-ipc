@@ -18,6 +18,7 @@ extern "C"
 #define SHM_IPC_PACKET_OVERHEAD (SHM_IPC_HEADER_SIZE + SHM_IPC_CRC_SIZE)
 #define SHM_IPC_MARKER_FIRST    0xA5u
 #define SHM_IPC_MARKER_SECOND   0x5Au
+#define SHM_IPC_RESPONSE_ERROR  1u
 
     /** @brief Message types supported by both endpoints. */
     typedef enum
@@ -37,7 +38,12 @@ extern "C"
         SHM_IPC_CRC_MISMATCH,
         SHM_IPC_PENDING_FULL,
         SHM_IPC_CALL_NOT_FOUND,
-        SHM_IPC_FUNCTION_MISMATCH
+        SHM_IPC_FUNCTION_MISMATCH,
+        SHM_IPC_TIMEOUT,
+        SHM_IPC_NO_MEMORY,
+        SHM_IPC_DISCONNECTED,
+        SHM_IPC_NOT_READY,
+        SHM_IPC_REENTRANCY_LIMIT
     } shm_ipc_status;
 
     /**
@@ -47,7 +53,7 @@ extern "C"
     typedef struct
     {
         uint8_t type;          /**< Message type from shm_ipc_message_type. */
-        uint8_t flags;         /**< Reserved; must be zero in the current format. */
+        uint8_t flags;         /**< Zero, or RESPONSE_ERROR with a two-byte transport status. */
         uint16_t function_id;  /**< Identifier of the application operation. */
         uint32_t call_id;      /**< Identifier linking a request to its response. */
         uint32_t payload_size; /**< Payload length in bytes, excluding header and CRC. */

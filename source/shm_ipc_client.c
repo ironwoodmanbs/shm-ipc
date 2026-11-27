@@ -1,11 +1,25 @@
 #include "shm_ipc_client.h"
 #include <stdlib.h>
 
+void* shm_ipc_transport_allocate(const shm_ipc_transport* transport, size_t bytes)
+{
+    if (transport && transport->allocate && transport->release) return transport->allocate(transport->context, bytes);
+    return malloc(bytes);
+}
+
+void shm_ipc_transport_release(const shm_ipc_transport* transport, void* pointer)
+{
+    if (!pointer) return;
+    if (transport && transport->allocate && transport->release) transport->release(transport->context, pointer);
+    else free(pointer);
+}
+
 shm_ipc_status shm_ipc_client_init(shm_ipc_client* client,
     const shm_ipc_transport* transport, shm_ipc_client_error_fn on_error,
     void* error_context)
 {
-    if (client == NULL || transport == NULL || transport->exchange == NULL)
+    if (client == NULL || transport == NULL || transport->exchange == NULL ||
+        ((transport->allocate == NULL) != (transport->release == NULL)))
     {
         return SHM_IPC_INVALID_ARGUMENT;
     }

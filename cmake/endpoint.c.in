@@ -1,0 +1,44 @@
+/* Generated endpoint startup. DO NOT EDIT. */
+#include "shm_ipc_application.h"
+@SHM_SERVER_DEFINES@
+#include "shm_ipc_server.h"
+
+static shm_ipc_status dispatch(const shm_ipc_transport* transport,
+    const shm_ipc_header* header, const uint8_t* request, uint8_t* response,
+    size_t capacity, size_t* size)
+{
+    shm_ipc_status status = SHM_IPC_FUNCTION_MISMATCH;
+    (void)transport; (void)header; (void)request;
+    (void)response; (void)capacity; (void)size;
+@SHM_SERVER_CALLS@
+    return status;
+}
+
+static shm_ipc_status bind_clients(const shm_ipc_transport* transport,
+    shm_ipc_client_error_fn on_error, void* context)
+{
+    shm_ipc_status status = SHM_IPC_OK;
+    (void)transport; (void)on_error; (void)context;
+@SHM_CLIENT_BINDS@
+    return status;
+}
+
+static const shm_ipc_endpoint endpoint = {
+    SHM_IPC_SCHEMA_SHA256, SHM_IPC_IDL_MAX_FRAME_BYTES,
+    @SHM_RESPONSE_BYTES@, 4096, dispatch, bind_clients
+};
+static @SHM_PLATFORM_INSTANCE@* instance;
+
+shm_ipc_status shm_ipc_start(const shm_ipc_config* config)
+{
+    return @SHM_PLATFORM_START@(&endpoint, config, &instance);
+}
+void shm_ipc_stop(void)
+{
+    @SHM_PLATFORM_STOP@(instance);
+    instance = NULL;
+}
+void shm_ipc_get_stats(shm_ipc_runtime_stats* stats)
+{
+    @SHM_PLATFORM_STATS@(instance, stats);
+}

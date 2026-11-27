@@ -10,6 +10,8 @@ endif()
 
 add_library(shared_memory_ipc STATIC
     source/shm_ipc_client.c
+    source/shm_ipc_runtime.c
+    source/shm_ipc_pool.c
     source/shm_ipc_protocol.c
     source/shm_ipc_pending.c
     source/shm_ipc_ring.c)

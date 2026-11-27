@@ -22,6 +22,7 @@
 #endif
 
 #define NAME_SIZE 128
+#define OUTPUT_COUNT 5
 #define INPUT_LIMIT (16u * 1024u * 1024u)
 
 typedef struct { void* data; size_t count; size_t capacity; } Vector;
@@ -289,7 +290,7 @@ static Name identifier(int global)
     if (strncmp(model.token, "SHM_IPC_", 8) == 0 || strncmp(model.token, "SHM_IDL_", 8) == 0 ||
         strncmp(model.token, "shm_ipc_", 8) == 0 || strncmp(model.token, "shm_idl_", 8) == 0 ||
         strncmp(model.token, "shm_call_", 9) == 0 || strncmp(model.token, "shm_client_", 11) == 0 ||
-        strncmp(model.token, "shm_handlers_", 13) == 0 ||
+        strncmp(model.token, "shm_handlers_", 13) == 0 || strncmp(model.token, "shm_server_", 11) == 0 ||
         strncmp(model.token, "shm_dispatch_", 13) == 0)
     {
         fail("line %zu: identifier uses a reserved generated-code prefix '%s'", model.line, model.token);
@@ -795,7 +796,7 @@ static void codec(Text* out, const Function* function, int response, int server)
         }
         if (server)
         {
-            snprintf(expression, sizeof(expression), "shm_gen_args.%s", param->name.value);
+            snprintf(expression, sizeof(expression), "shm_gen_args->%s", param->name.value);
         }
         else if (!type->array && param->direction != 0)
         {
@@ -861,12 +862,11 @@ static void generate_client(Text* header, Text* source, const Function* function
         }
     }
     emit(source, "\n{\n"
-        "    uint8_t shm_gen_request[%zu] = {0};\n"
-        "    uint8_t shm_gen_response[%zu] = {0};\n"
+        "    uint8_t* shm_gen_request;\n"
+        "    uint8_t* shm_gen_response;\n"
         "    size_t shm_gen_size = 0;\n"
         "    shm_ipc_status shm_gen_status;\n"
-        "    if (shm_gen_transport == NULL || shm_gen_transport->exchange == NULL",
-        request_size ? request_size : 1, response_size ? response_size : 1);
+        "    if (shm_gen_transport == NULL || shm_gen_transport->exchange == NULL");
     for (i = 0; i < function->params.count; ++i)
     {
         Param* param = &((Param*)function->params.data)[i];
@@ -881,17 +881,25 @@ static void generate_client(Text* header, Text* source, const Function* function
         emit(source, " || shm_gen_result == NULL");
     }
     emit(source, ")\n    {\n        return SHM_IPC_INVALID_ARGUMENT;\n    }\n");
+    emit(source, "    shm_gen_request = shm_ipc_transport_allocate(shm_gen_transport, %zuu);\n"
+        "    if (shm_gen_request == NULL) return SHM_IPC_NO_MEMORY;\n"
+        "    shm_gen_response = shm_gen_request + %zuu;\n",
+        (request_size ? request_size : 1) + (response_size ? response_size : 1),
+        request_size ? request_size : 1);
     codec(source, function, 0, 0);
     emit(source, "    shm_gen_status = shm_gen_transport->exchange(\n"
         "        shm_gen_transport->context, SHM_IPC_FUNCTION_%s, %s,\n"
         "        shm_gen_request, %zuu, shm_gen_response, %zuu, &shm_gen_size);\n"
         "    if (shm_gen_status != SHM_IPC_OK)\n"
-        "    {\n        return shm_gen_status;\n    }\n"
+        "    {\n        shm_ipc_transport_release(shm_gen_transport, shm_gen_request);\n"
+        "        return shm_gen_status;\n    }\n"
         "    if (shm_gen_size != %zuu)\n"
-        "    {\n        return SHM_IPC_INVALID_HEADER;\n    }\n",
+        "    {\n        shm_ipc_transport_release(shm_gen_transport, shm_gen_request);\n"
+        "        return SHM_IPC_INVALID_HEADER;\n    }\n",
         id, function->oneway ? "SHM_IPC_EVENT" : "SHM_IPC_REQUEST", request_size, response_size, response_size);
     codec(source, function, 1, 0);
-    emit(source, "    return SHM_IPC_OK;\n}\n\n");
+    emit(source, "    shm_ipc_transport_release(shm_gen_transport, shm_gen_request);\n"
+        "    return SHM_IPC_OK;\n}\n\n");
 }
 
 static void application_signature(Text* out, const Function* function)
@@ -970,12 +978,15 @@ static void generate_application_client(Text* header, Text* source, size_t index
     emit(source, "#endif\n\n");
 }
 
-static void dispatch_signature(Text* out, const char* interface_name)
+static void dispatch_signature(Text* out, const char* interface_name, int with_transport)
 {
-    emit(out, "shm_ipc_status shm_dispatch_%s(const shm_handlers_%s* shm_gen_handlers, "
+    emit(out, "shm_ipc_status shm_dispatch_%s%s(", interface_name,
+        with_transport ? "_with_transport" : "");
+    if (with_transport) emit(out, "const shm_ipc_transport* shm_gen_transport, ");
+    emit(out, "const shm_handlers_%s* shm_gen_handlers, "
         "void* shm_gen_context, const shm_ipc_header* shm_gen_header, "
         "const uint8_t* shm_gen_request, uint8_t* shm_gen_response, "
-        "size_t shm_gen_capacity, size_t* shm_gen_size)", interface_name, interface_name);
+        "size_t shm_gen_capacity, size_t* shm_gen_size)", interface_name);
 }
 
 static void generate_case(Text* source, const Function* function)
@@ -996,7 +1007,7 @@ static void generate_case(Text* source, const Function* function)
             c_type(source, &((Type*)model.types.data)[param->type]);
             emit(source, " %s;\n", param->name.value);
         }
-        emit(source, "        } shm_gen_args = {0};\n");
+        emit(source, "        }* shm_gen_args;\n");
     }
     if (function->result)
     {
@@ -1019,16 +1030,22 @@ static void generate_case(Text* source, const Function* function)
     }
     emit(source, "        if (shm_gen_handlers->%s == NULL)\n"
         "        {\n            return SHM_IPC_FUNCTION_MISMATCH;\n        }\n", function->name.value);
+    if (function->params.count)
+        emit(source, "        shm_gen_args = shm_ipc_transport_allocate(shm_gen_transport, sizeof(*shm_gen_args));\n"
+            "        if (shm_gen_args == NULL) return SHM_IPC_NO_MEMORY;\n"
+            "        memset(shm_gen_args, 0, sizeof(*shm_gen_args));\n");
     codec(source, function, 0, 1);
     emit(source, "        %sshm_gen_handlers->%s(shm_gen_context", function->result ? "shm_gen_result = " : "", function->name.value);
     for (i = 0; i < function->params.count; ++i)
     {
         Param* param = &((Param*)function->params.data)[i];
         Type* type = &((Type*)model.types.data)[param->type];
-        emit(source, ", %sshm_gen_args.%s", param->direction != 0 && !type->array ? "&" : "", param->name.value);
+        emit(source, ", %sshm_gen_args->%s", param->direction != 0 && !type->array ? "&" : "", param->name.value);
     }
     emit(source, ");\n");
     codec(source, function, 1, 1);
+    if (function->params.count)
+        emit(source, "        shm_ipc_transport_release(shm_gen_transport, shm_gen_args);\n");
     emit(source, "        *shm_gen_size = %zuu;\n        return SHM_IPC_OK;\n    }\n", response_size);
 }
 
@@ -1072,15 +1089,22 @@ static void generate_dispatch(Text* header, Text* source, size_t index)
         " * the original function/call IDs. EVENT produces no response packet.\n"
         " * Buffers must not overlap. Handlers must not retain argument pointers.\n"
         " * A dispatch error is returned to the runtime; no reply is synthesized here. */\n", interface_name);
-    dispatch_signature(header, interface_name);
+    dispatch_signature(header, interface_name, 0);
     emit(header, ";\n");
-    dispatch_signature(source, interface_name);
+    dispatch_signature(header, interface_name, 1);
+    emit(header, ";\n");
+    dispatch_signature(source, interface_name, 0);
+    emit(source, "\n{\n"
+        "    return shm_dispatch_%s_with_transport(NULL, shm_gen_handlers, shm_gen_context,\n"
+        "        shm_gen_header, shm_gen_request, shm_gen_response, shm_gen_capacity, shm_gen_size);\n}\n\n", interface_name);
+    dispatch_signature(source, interface_name, 1);
     emit(source, "\n{\n"
         "    if (shm_gen_handlers == NULL || shm_gen_header == NULL || shm_gen_size == NULL)\n"
         "    {\n        return SHM_IPC_INVALID_ARGUMENT;\n    }\n"
         "    *shm_gen_size = 0;\n"
         "    if (shm_gen_header->flags != 0)\n"
         "    {\n        return SHM_IPC_INVALID_HEADER;\n    }\n"
+        "    (void)shm_gen_transport;\n"
         "    (void)shm_gen_context;\n"
         "    (void)shm_gen_request;\n"
         "    (void)shm_gen_response;\n"
@@ -1097,7 +1121,57 @@ static void generate_dispatch(Text* header, Text* source, size_t index)
     emit(source, "    default:\n    {\n        return SHM_IPC_FUNCTION_MISMATCH;\n    }\n    }\n}\n\n");
 }
 
-static void generate(Text output[4])
+static void generate_server_binding(Text* out, size_t index)
+{
+    const char* name = ((Name*)model.interfaces.data)[index].value;
+    size_t i, j;
+    emit(out, "\n#ifdef SHM_IPC_SERVER_%s\n", name);
+    for (i = 0; i < model.functions.count; ++i)
+    {
+        const Function* function = &((Function*)model.functions.data)[i];
+        if (function->interface_index != index) continue;
+        application_signature(out, function);
+        emit(out, " __attribute__((weak));\n");
+        emit(out, "static inline ");
+        if (function->result) emit(out, "uint%u_t", function->result * 8);
+        else emit(out, "void");
+        emit(out, " shm_gen_handler_%s(void* shm_gen_context", function->name.value);
+        for (j = 0; j < function->params.count; ++j)
+        {
+            emit(out, ", ");
+            declaration(out, &((Param*)function->params.data)[j]);
+        }
+        emit(out, ")\n{\n    (void)shm_gen_context;\n    %s%s(",
+            function->result ? "return " : "", function->name.value);
+        for (j = 0; j < function->params.count; ++j)
+        {
+            emit(out, "%s%s", j ? ", " : "", ((Param*)function->params.data)[j].name.value);
+        }
+        emit(out, ");\n}\n\n");
+    }
+    emit(out, "/* Unsupported operations remain NULL and dispatch returns FUNCTION_MISMATCH. */\n"
+        "static inline shm_ipc_status shm_server_dispatch_%s_with_transport(\n"
+        "    const shm_ipc_transport* shm_gen_transport, const shm_ipc_header* shm_gen_header, const uint8_t* shm_gen_request,\n"
+        "    uint8_t* shm_gen_response, size_t shm_gen_capacity, size_t* shm_gen_size)\n"
+        "{\n    shm_handlers_%s shm_gen_handlers = {0};\n", name, name);
+    for (i = 0; i < model.functions.count; ++i)
+    {
+        const Function* function = &((Function*)model.functions.data)[i];
+        if (function->interface_index != index) continue;
+        emit(out, "    if (%s != NULL)\n"
+            "        shm_gen_handlers.%s = shm_gen_handler_%s;\n",
+            function->name.value, function->name.value, function->name.value);
+    }
+    emit(out, "    return shm_dispatch_%s_with_transport(shm_gen_transport, &shm_gen_handlers, NULL, shm_gen_header,\n"
+        "        shm_gen_request, shm_gen_response, shm_gen_capacity, shm_gen_size);\n}\n"
+        "static inline shm_ipc_status shm_server_dispatch_%s(\n"
+        "    const shm_ipc_header* shm_gen_header, const uint8_t* shm_gen_request,\n"
+        "    uint8_t* shm_gen_response, size_t shm_gen_capacity, size_t* shm_gen_size)\n{\n"
+        "    return shm_server_dispatch_%s_with_transport(NULL, shm_gen_header, shm_gen_request,\n"
+        "        shm_gen_response, shm_gen_capacity, shm_gen_size);\n}\n#endif\n", name, name, name);
+}
+
+static void generate(Text output[OUTPUT_COUNT])
 {
     const char* banner = "/* Generated by shm_ipc_gen from the interface IDL. DO NOT EDIT. */\n\n";
     Text* ids = &output[0];
@@ -1105,7 +1179,17 @@ static void generate(Text output[4])
     Text* source = &output[2];
     char digest[65];
     size_t i;
+    size_t max_payload = 2;
     schema_digest(digest);
+    for (i = 0; i < model.functions.count; ++i)
+    {
+        const Function* function = &((Function*)model.functions.data)[i];
+        size_t request = payload_size(function, 0), response = payload_size(function, 1);
+        if (request > 65520u || response > 65520u)
+            fail("%s: serialized payload exceeds the 65520-byte transport limit", function->name.value);
+        if (request > max_payload) max_payload = request;
+        if (response > max_payload) max_payload = response;
+    }
     emit(ids, "%s#ifndef SHM_IPC_FUNCTION_IDS_H\n#define SHM_IPC_FUNCTION_IDS_H\n\n"
         "/* IDs follow IDL order; rebuild both endpoints after interface changes. */\n"
         "typedef enum\n{\n    SHM_IPC_FUNCTION_INVALID = 0,\n", banner);
@@ -1119,6 +1203,19 @@ static void generate(Text output[4])
     emit(header, "%s#ifndef SHM_IPC_INTERFACE_H\n#define SHM_IPC_INTERFACE_H\n"
         "#include \"shm_ipc_client.h\"\n#include \"shm_ipc_function_ids.h\"\n"
         "#include \"shm_ipc_schema.h\"\n\n", banner);
+    emit(header, "#define SHM_IPC_IDL_MAX_FRAME_BYTES %zuu\n", max_payload + 16);
+    for (i = 0; i < model.interfaces.count; ++i)
+    {
+        size_t j, maximum = 0;
+        for (j = 0; j < model.functions.count; ++j)
+        {
+            const Function* function = &((Function*)model.functions.data)[j];
+            size_t response = payload_size(function, 1);
+            if (function->interface_index == i && response > maximum) maximum = response;
+        }
+        emit(header, "#define SHM_IPC_RESPONSE_BYTES_%s %zuu\n",
+            ((Name*)model.interfaces.data)[i].value, maximum);
+    }
     emit(&output[3], "%s#ifndef SHM_IPC_SCHEMA_H\n#define SHM_IPC_SCHEMA_H\n"
         "#define SHM_IPC_SCHEMA_SHA256 \"%s\"\n#endif\n", banner, digest);
     for (i = 0; i < model.constants.count; ++i)
@@ -1140,7 +1237,7 @@ static void generate(Text output[4])
         " * These clients return transport status; shm_gen_result receives the IDL return value.\n"
         " * Outputs are written only after a successful response of exactly the expected size.\n"
         " * All pointer parameters are required; buffers must not overlap. */\n");
-    emit(source, "%s#include \"shm_ipc_interface.h\"\n\n", banner);
+    emit(source, "%s#include \"shm_ipc_interface.h\"\n#include <string.h>\n\n", banner);
     for (i = 0; i < model.functions.count; ++i)
     {
         generate_client(header, source, &((Function*)model.functions.data)[i]);
@@ -1150,6 +1247,19 @@ static void generate(Text output[4])
         generate_application_client(header, source, i);
         generate_dispatch(header, source, i);
     }
+    emit(&output[4], "%s#ifndef SHM_IPC_SERVER_H\n#define SHM_IPC_SERVER_H\n"
+        "#include \"shm_ipc_interface.h\"\n\n"
+        "/* Include only in the receiving adapter, after defining SHM_IPC_SERVER_<interface>.\n"
+        " * Implement IDL-named functions in a separate application source that includes\n"
+        " * shm_ipc_interface.h. Link that source directly or ensure its archive object\n"
+        " * is extracted by a strong reference; weak references alone do not extract it.\n"
+        " * Missing implementations are unsupported operations, never no-op stubs. */\n"
+        "#if !defined(__GNUC__) && !defined(__clang__)\n"
+        "#error Automatic server binding requires weak function references (GCC or Clang)\n"
+        "#endif\n"
+        "#ifdef __cplusplus\nextern \"C\" {\n#endif\n", banner);
+    for (i = 0; i < model.interfaces.count; ++i) generate_server_binding(&output[4], i);
+    emit(&output[4], "\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
     /* Match the single final newline used by the original generated source. */
     source->data[--source->size] = '\0';
     emit(header, "\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
@@ -1219,11 +1329,11 @@ static void make_parents(char* path)
     }
 }
 
-static void write_outputs(const char* root, Text output[4], int check)
+static void write_outputs(const char* root, Text output[OUTPUT_COUNT], int check)
 {
-    static const char* names[] = {"include/shm_ipc_function_ids.h", "include/shm_ipc_interface.h", "source/shm_ipc_interface.c", "include/shm_ipc_schema.h"};
+    static const char* names[] = {"include/shm_ipc_function_ids.h", "include/shm_ipc_interface.h", "source/shm_ipc_interface.c", "include/shm_ipc_schema.h", "include/shm_ipc_server.h"};
     unsigned i;
-    for (i = 0; i < 4; ++i)
+    for (i = 0; i < OUTPUT_COUNT; ++i)
     {
         Text path = {0};
         size_t length = 0;
@@ -1279,7 +1389,7 @@ int main(int argc, char** argv)
     int i;
     size_t length;
     char* input;
-    Text output[4] = {{0}};
+    Text output[OUTPUT_COUNT] = {{0}};
     for (i = 1; i < argc; ++i)
     {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0)
@@ -1318,7 +1428,7 @@ int main(int argc, char** argv)
     parse(input);
     generate(output);
     write_outputs(output_root, output, check);
-    for (i = 0; i < 4; ++i)
+    for (i = 0; i < OUTPUT_COUNT; ++i)
     {
         free(output[i].data);
     }

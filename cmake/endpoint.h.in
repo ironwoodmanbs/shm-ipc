@@ -1,0 +1,17 @@
+/* Generated endpoint startup. Application functions remain in shm_functions.c. */
+#ifndef SHM_IPC_APPLICATION_H
+#define SHM_IPC_APPLICATION_H
+#include "shm_ipc_interface.h"
+#include "@SHM_PLATFORM_HEADER@"
+typedef @SHM_PLATFORM_CONFIG@ shm_ipc_config;
+#ifdef __cplusplus
+extern "C" {
+#endif
+shm_ipc_status shm_ipc_start(const shm_ipc_config* config);
+/* Quiesce application callers before stopping the endpoint. */
+void shm_ipc_stop(void);
+void shm_ipc_get_stats(shm_ipc_runtime_stats* stats);
+#ifdef __cplusplus
+}
+#endif
+#endif

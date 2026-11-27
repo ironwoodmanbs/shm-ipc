@@ -19,13 +19,13 @@
 #include <linux/workqueue.h>
 #include "shm_ipc_region_layout.h"
 #include "shm_ipc_imx6sx.h"
-#include "shm_ipc_schema.h"
+#include "../shm_ipc_linux_ioctl.h"
 
 static struct platform_device *allocator;
 static void *region;
 static dma_addr_t region_dma;
 static u32 session;
-static bool initialized, pinned, ready, disconnected;
+static bool initialized, configured, pinned, ready, disconnected;
 static u32 remote_status;
 static DEFINE_MUTEX(control_lock);
 static DEFINE_SPINLOCK(state_lock);
@@ -76,7 +76,7 @@ static void advertise_region(struct work_struct *work)
     (void)work;
     mutex_lock(&control_lock);
     rpdev = remote;
-    if (!initialized || rpdev == NULL || pinned || !try_module_get(THIS_MODULE))
+    if (!initialized || !configured || rpdev == NULL || pinned || !try_module_get(THIS_MODULE))
     {
         mutex_unlock(&control_lock);
         return;
@@ -154,17 +154,11 @@ static int connection_status(void)
 
 static int device_open(struct inode *inode, struct file *file)
 {
-    int status;
     (void)inode;
     (void)file;
     if (!capable(CAP_SYS_RAWIO))
     {
         return -EPERM;
-    }
-    status = connection_status();
-    if (status)
-    {
-        return status;
     }
     if (atomic_cmpxchg(&opened, 0, 1) != 0)
     {
@@ -193,12 +187,12 @@ static ssize_t device_read(struct file *file, char __user *buffer, size_t size, 
 
 static int device_mmap(struct file *file, struct vm_area_struct *vma)
 {
-    int status = connection_status();
+    int status;
     (void)file;
-    if (status)
-    {
-        return status;
-    }
+    mutex_lock(&control_lock);
+    status = !configured ? -EAGAIN : disconnected ? -ENOTCONN : 0;
+    mutex_unlock(&control_lock);
+    if (status) return status;
     if (vma->vm_pgoff != 0 || vma->vm_end - vma->vm_start != SHM_IPC_REGION_BYTES ||
         !(vma->vm_flags & VM_SHARED) || (vma->vm_flags & VM_EXEC))
     {
@@ -209,9 +203,49 @@ static int device_mmap(struct file *file, struct vm_area_struct *vma)
     return dma_mmap_coherent(&allocator->dev, vma, region, region_dma, SHM_IPC_REGION_BYTES);
 }
 
+static long device_ioctl(struct file *file, unsigned int command, unsigned long arg)
+{
+    struct shm_ipc_device_config config;
+    struct shm_ipc_device_status status;
+    unsigned int i;
+    int result = 0;
+    (void)file;
+    if (command == SHM_IPC_GET_STATUS)
+    {
+        status.abi = SHM_IPC_DEVICE_ABI;
+        status.session = session;
+        status.region_bytes = SHM_IPC_REGION_BYTES;
+        status.connection = connection_status();
+        return copy_to_user((void __user *)arg, &status, sizeof(status)) ? -EFAULT : 0;
+    }
+    if (command != SHM_IPC_CONFIGURE) return -ENOTTY;
+    if (copy_from_user(&config, (void __user *)arg, sizeof(config))) return -EFAULT;
+    if (config.abi != SHM_IPC_DEVICE_ABI || config.reserved) return -EINVAL;
+    for (i = 0; i < sizeof(config.schema); ++i)
+        if (!((config.schema[i] >= '0' && config.schema[i] <= '9') ||
+              (config.schema[i] >= 'a' && config.schema[i] <= 'f'))) return -EINVAL;
+    mutex_lock(&control_lock);
+    if (configured)
+    {
+        if (memcmp((u8 *)region + SHM_IPC_REGION_SCHEMA_OFFSET, config.schema, sizeof(config.schema)))
+            result = -EPROTO;
+    }
+    else
+    {
+        /* Configure once, before publishing. Never reset live indices or IDs. */
+        memcpy((u8 *)region + SHM_IPC_REGION_SCHEMA_OFFSET, config.schema, sizeof(config.schema));
+        dma_wmb();
+        configured = true;
+        if (initialized && remote != NULL) schedule_work(&advertise_work);
+    }
+    mutex_unlock(&control_lock);
+    return result;
+}
+
 static const struct file_operations operations = {
     .owner = THIS_MODULE, .open = device_open, .release = device_release,
     .read = device_read, .mmap = device_mmap, .llseek = no_llseek,
+    .unlocked_ioctl = device_ioctl,
 };
 static struct miscdevice device = {
     .minor = MISC_DYNAMIC_MINOR, .name = SHM_IPC_CONTROL_CHANNEL,
@@ -266,7 +300,6 @@ static int __init device_init(void)
     set_word(SHM_IPC_REGION_VERSION_OFFSET, SHM_IPC_REGION_VERSION);
     set_word(SHM_IPC_REGION_SESSION_OFFSET, session);
     set_word(SHM_IPC_REGION_SIZE_OFFSET, SHM_IPC_REGION_BYTES);
-    memcpy((u8 *)region + SHM_IPC_REGION_SCHEMA_OFFSET, SHM_IPC_SCHEMA_SHA256, SHM_IPC_REGION_SCHEMA_BYTES);
     dma_wmb();
     status = misc_register(&device);
     if (status)

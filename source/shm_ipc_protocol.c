@@ -10,7 +10,9 @@
 static int valid_header(const shm_ipc_header* header)
 {
     return (header->type == SHM_IPC_REQUEST || header->type == SHM_IPC_RESPONSE || header->type == SHM_IPC_EVENT)
-        && header->flags == 0;
+        && (header->flags == 0 ||
+            (header->type == SHM_IPC_RESPONSE && header->flags == SHM_IPC_RESPONSE_ERROR &&
+                header->payload_size == 2));
 }
 
 /** @brief Store a 16-bit integer in little-endian order. */
