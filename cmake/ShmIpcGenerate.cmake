@@ -62,6 +62,29 @@ function(shm_ipc_generate_interface target)
     set("${target}_GENERATED_INCLUDE_DIRECTORY" "${output}/include" PARENT_SCOPE)
 endfunction()
 
+# Select outgoing interfaces once, after generating the target. Declarations,
+# explicit-transport clients and dispatchers remain available for both roles.
+# With no selection the generator includes IDL-name clients for all interfaces.
+# This permits the peer to implement an incoming operation under its IDL name
+# without colliding with that operation's outgoing client at link time.
+function(shm_ipc_set_client_interfaces target)
+    if(NOT TARGET "${target}")
+        message(FATAL_ERROR "Unknown generated IPC target: ${target}")
+    endif()
+    get_target_property(selected "${target}" SHM_IPC_CLIENT_INTERFACES_SELECTED)
+    if(selected)
+        message(FATAL_ERROR "Client interfaces already selected for ${target}")
+    endif()
+    target_compile_definitions("${target}" PRIVATE SHM_IPC_SELECT_CLIENT_INTERFACES)
+    foreach(interface IN LISTS ARGN)
+        if(NOT interface MATCHES "^[A-Za-z][A-Za-z0-9_]*$")
+            message(FATAL_ERROR "Invalid IPC interface name: ${interface}")
+        endif()
+        target_compile_definitions("${target}" PRIVATE "SHM_IPC_CLIENT_${interface}")
+    endforeach()
+    set_target_properties("${target}" PROPERTIES SHM_IPC_CLIENT_INTERFACES_SELECTED TRUE)
+endfunction()
+
 # Optional Linux correctness probe, using a separately generated device schema.
 function(shm_ipc_add_probe target interface_target)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT TARGET "${interface_target}")

@@ -288,7 +288,8 @@ static Name identifier(int global)
     }
     if (strncmp(model.token, "SHM_IPC_", 8) == 0 || strncmp(model.token, "SHM_IDL_", 8) == 0 ||
         strncmp(model.token, "shm_ipc_", 8) == 0 || strncmp(model.token, "shm_idl_", 8) == 0 ||
-        strncmp(model.token, "shm_call_", 9) == 0 || strncmp(model.token, "shm_handlers_", 13) == 0 ||
+        strncmp(model.token, "shm_call_", 9) == 0 || strncmp(model.token, "shm_client_", 11) == 0 ||
+        strncmp(model.token, "shm_handlers_", 13) == 0 ||
         strncmp(model.token, "shm_dispatch_", 13) == 0)
     {
         fail("line %zu: identifier uses a reserved generated-code prefix '%s'", model.line, model.token);
@@ -893,6 +894,82 @@ static void generate_client(Text* header, Text* source, const Function* function
     emit(source, "    return SHM_IPC_OK;\n}\n\n");
 }
 
+static void application_signature(Text* out, const Function* function)
+{
+    size_t i;
+    if (function->result)
+    {
+        emit(out, "uint%u_t", function->result * 8);
+    }
+    else
+    {
+        emit(out, "void");
+    }
+    emit(out, " %s(", function->name.value);
+    for (i = 0; i < function->params.count; ++i)
+    {
+        if (i) emit(out, ", ");
+        declaration(out, &((Param*)function->params.data)[i]);
+    }
+    if (!function->params.count) emit(out, "void");
+    emit(out, ")");
+}
+
+static void generate_application_client(Text* header, Text* source, size_t index)
+{
+    const char* name = ((Name*)model.interfaces.data)[index].value;
+    size_t i, j;
+    emit(header, "\n/* Application clients use exact IDL names, parameters and return types.\n"
+        " * Oneway returns after publication by the transport, not peer acknowledgement.\n"
+        " * Failure invokes on_error; if it returns, the IDL result is zero and\n"
+        " * out/inout parameters remain unchanged. No shared last-error state is used. */\n"
+        "/** @brief Configure %s once before calling its IDL functions.\n"
+        " * Transport is copied; its context must remain alive.\n"
+        " * NULL on_error selects abort() on failure. Configure before concurrent use. */\n"
+        "shm_ipc_status shm_client_init_%s(const shm_ipc_transport* shm_gen_transport,\n"
+        "    shm_ipc_client_error_fn shm_gen_on_error, void* shm_gen_error_context);\n",
+        name, name);
+    emit(source, "#if !defined(SHM_IPC_SELECT_CLIENT_INTERFACES) || defined(SHM_IPC_CLIENT_%s)\n"
+        "static shm_ipc_client shm_gen_client_%s;\n\n"
+        "shm_ipc_status shm_client_init_%s(const shm_ipc_transport* shm_gen_transport,\n"
+        "    shm_ipc_client_error_fn shm_gen_on_error, void* shm_gen_error_context)\n"
+        "{\n"
+        "    return shm_ipc_client_init(&shm_gen_client_%s, shm_gen_transport,\n"
+        "        shm_gen_on_error, shm_gen_error_context);\n"
+        "}\n\n", name, name, name, name);
+    for (i = 0; i < model.functions.count; ++i)
+    {
+        const Function* function = &((Function*)model.functions.data)[i];
+        char id[NAME_SIZE];
+        if (function->interface_index != index) continue;
+        upper(id, function->name.value);
+        application_signature(header, function);
+        emit(header, ";\n");
+        application_signature(source, function);
+        emit(source, "\n{\n");
+        if (function->result)
+        {
+            emit(source, "    uint%u_t shm_gen_result = 0;\n", function->result * 8);
+        }
+        emit(source, "    shm_ipc_status shm_gen_status = shm_call_%s(&shm_gen_client_%s.transport",
+            function->name.value, name);
+        for (j = 0; j < function->params.count; ++j)
+        {
+            emit(source, ", %s", ((Param*)function->params.data)[j].name.value);
+        }
+        if (function->result) emit(source, ", &shm_gen_result");
+        emit(source, ");\n"
+            "    if (shm_gen_status != SHM_IPC_OK)\n"
+            "    {\n"
+            "        shm_ipc_client_report_error(&shm_gen_client_%s,\n"
+            "            SHM_IPC_FUNCTION_%s, shm_gen_status);\n"
+            "    }\n", name, id);
+        if (function->result) emit(source, "    return shm_gen_result;\n");
+        emit(source, "}\n\n");
+    }
+    emit(source, "#endif\n\n");
+}
+
 static void dispatch_signature(Text* out, const char* interface_name)
 {
     emit(out, "shm_ipc_status shm_dispatch_%s(const shm_handlers_%s* shm_gen_handlers, "
@@ -1040,7 +1117,7 @@ static void generate(Text output[4])
     }
     emit(ids, "} shm_ipc_function_id;\n\n#endif\n");
     emit(header, "%s#ifndef SHM_IPC_INTERFACE_H\n#define SHM_IPC_INTERFACE_H\n"
-        "#include \"shm_ipc_transport.h\"\n#include \"shm_ipc_function_ids.h\"\n"
+        "#include \"shm_ipc_client.h\"\n#include \"shm_ipc_function_ids.h\"\n"
         "#include \"shm_ipc_schema.h\"\n\n", banner);
     emit(&output[3], "%s#ifndef SHM_IPC_SCHEMA_H\n#define SHM_IPC_SCHEMA_H\n"
         "#define SHM_IPC_SCHEMA_SHA256 \"%s\"\n#endif\n", banner, digest);
@@ -1058,7 +1135,9 @@ static void generate(Text output[4])
         }
     }
     emit(header, "\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n"
-        "/* Clients return transport status; shm_gen_result receives the IDL return value.\n"
+        "/* Explicit-transport clients for runtimes and callers needing per-call status.\n"
+        " * Normal application code uses the exact IDL-name functions below.\n"
+        " * These clients return transport status; shm_gen_result receives the IDL return value.\n"
         " * Outputs are written only after a successful response of exactly the expected size.\n"
         " * All pointer parameters are required; buffers must not overlap. */\n");
     emit(source, "%s#include \"shm_ipc_interface.h\"\n\n", banner);
@@ -1068,6 +1147,7 @@ static void generate(Text output[4])
     }
     for (i = 0; i < model.interfaces.count; ++i)
     {
+        generate_application_client(header, source, i);
         generate_dispatch(header, source, i);
     }
     /* Match the single final newline used by the original generated source. */

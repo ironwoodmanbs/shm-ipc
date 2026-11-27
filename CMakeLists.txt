@@ -9,6 +9,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 
 add_library(shared_memory_ipc STATIC
+    source/shm_ipc_client.c
     source/shm_ipc_protocol.c
     source/shm_ipc_pending.c
     source/shm_ipc_ring.c)
